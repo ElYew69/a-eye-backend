@@ -6,8 +6,15 @@ import torch.nn as nn
 from fastapi import FastAPI, File, UploadFile
 from torchvision import models, transforms
 from ultralytics import YOLO
+import uuid
+from supabase import create_client, Client
 
 app = FastAPI()
+
+# --- Supabase Configuration ---
+SUPABASE_URL = "https://ayxnueaertbnjlzahypk.supabase.co"
+SUPABASE_KEY = "sb_publishable_26czg1HJfyH11tezEAxM4w_ynEOwRjE"
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # --- Setup ---
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -61,8 +68,8 @@ CONFIDENCE_HIGH = 0.80
 CONFIDENCE_LOW = 0.50
 
 # --- Tuned Glare-detection thresholds ---
-GLARE_BRIGHTNESS_THRESHOLD = 210        # Adjusted to catch softer reflections
-GLARE_AREA_FRACTION_THRESHOLD = 0.15    # Adjusted to trigger on smaller reflective spots
+GLARE_BRIGHTNESS_THRESHOLD = 210
+GLARE_AREA_FRACTION_THRESHOLD = 0.15
 
 
 def pad_box(x1, y1, x2, y2, img_w, img_h, padding=CROP_PADDING):
@@ -87,7 +94,6 @@ def detect_large_glare(cropped_eye_bgr):
 
 
 def resize_image_if_needed(img, max_dim=640):
-    """Safely downscales large incoming frames to prevent OOM errors on Render."""
     h, w = img.shape[:2]
     if max(h, w) <= max_dim:
         return img
@@ -108,10 +114,10 @@ async def predict_eye(file: UploadFile = File(...)):
                 'confidence': 0.0,
                 'urgencyLevel': None,
                 'eyeDetected': False,
+                'croppedImageUrl': None,
                 'message': 'Invalid image file provided.',
             }
 
-        # Downscale frame for memory safety and uniform sizing
         img = resize_image_if_needed(img, max_dim=640)
         img_h, img_w = img.shape[:2]
 
@@ -124,6 +130,7 @@ async def predict_eye(file: UploadFile = File(...)):
                 'confidence': 0.0,
                 'urgencyLevel': None,
                 'eyeDetected': False,
+                'croppedImageUrl': None,
                 'message': 'No eye detected. Please retake the photo, centering your eye in the frame.',
             }
 
@@ -133,12 +140,28 @@ async def predict_eye(file: UploadFile = File(...)):
                 'confidence': 0.0,
                 'urgencyLevel': None,
                 'eyeDetected': False,
+                'croppedImageUrl': None,
                 'message': 'Two eyes detected. Please retake showing only one eye.',
             }
 
         box = boxes[0].xyxy[0].cpu().numpy()
         x1, y1, x2, y2 = pad_box(*box, img_w, img_h)
         cropped_eye = img[y1:y2, x1:x2]
+
+        # --- Upload Cropped Eye to Supabase Storage ---
+        success, encoded_image = cv2.imencode('.jpg', cropped_eye)
+        if not success:
+            raise RuntimeError("Failed to encode cropped eye image.")
+        
+        crop_bytes = encoded_image.tobytes()
+        file_filename = f"crops/{uuid.uuid4()}.jpg"
+         
+        supabase.storage.from_("eye_cropped").upload(
+             file_filename, 
+             crop_bytes, 
+             file_options={"content-type": "image/jpeg"}
+        )
+        cropped_image_url = supabase.storage.from_("eye_cropped").get_public_url(file_filename)
 
         has_glare, glare_fraction = detect_large_glare(cropped_eye)
         print(f'Glare check: {glare_fraction:.2f} bright fraction (threshold {GLARE_AREA_FRACTION_THRESHOLD})')
@@ -155,7 +178,6 @@ async def predict_eye(file: UploadFile = File(...)):
 
         urgency_level = URGENCY_MAP.get(condition.lower(), 'Urgent')
 
-        # Clean up memory immediately post-inference
         del input_tensor, outputs, probabilities, results
         gc.collect()
         torch.cuda.empty_cache()
@@ -166,10 +188,11 @@ async def predict_eye(file: UploadFile = File(...)):
                 'confidence': round(conf_score, 2),
                 'urgencyLevel': None,
                 'eyeDetected': True,
-                'message': 'Result inconclusive due to low confidence. Please consult an eye care professional or retake the photo in better lighting.',
+                'croppedImageUrl': cropped_image_url,
+                'message': 'Result inconclusive due to low confidence. Please retake the photo in better lighting.',
             }
 
-        readable_condition = condition.replace('_', ' ',)
+        readable_condition = condition.replace('_', ' ')
         message = None
 
         if condition == 'cataract':
@@ -197,10 +220,11 @@ async def predict_eye(file: UploadFile = File(...)):
             'confidence': round(conf_score, 2),
             'urgencyLevel': urgency_level,
             'eyeDetected': True,
+            'croppedImageUrl': cropped_image_url,
             'message': message,
         }
 
     except Exception as e:
         gc.collect()
         torch.cuda.empty_cache()
-        raise e
+        raise e[cite: 3]
