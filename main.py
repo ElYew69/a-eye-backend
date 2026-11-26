@@ -172,6 +172,11 @@ async def predict_eye(file: UploadFile = File(...)):
         with torch.no_grad():
             outputs = classifier_model(input_tensor)
             probabilities = torch.nn.functional.softmax(outputs, dim=1)
+            score_map = {
+                cls: round(float(probabilities[0][i].item()), 4)
+                for i, cls in enumerate(class_names)
+            }
+            print(f"Classifier scores: {score_map}", flush=True)
             confidence, predicted_idx = torch.max(probabilities, 1)
             condition = class_names[predicted_idx.item()]
             conf_score = float(confidence.item())
