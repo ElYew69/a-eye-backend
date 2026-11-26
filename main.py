@@ -200,10 +200,23 @@ async def predict_eye(file: UploadFile = File(...)):
         readable_condition = condition.replace('_', ' ')
         message = None
 
+        if condition == 'cataract' and has_glare and conf_score < 0.90:
+            return {
+                'condition': None,
+                'confidence': round(conf_score, 2),
+                'urgencyLevel': None,
+                'eyeDetected': True,
+                'croppedImageUrl': cropped_image_url,
+                'message': (
+                    'Strong glare detected, which can resemble cataract in photos. '
+                    'Please retake in softer lighting, avoiding direct flash reflection on the eye.'
+                ),
+            }
+
         if condition == 'cataract':
             if has_glare:
                 message = (
-                    f'Possible {readable_condition} detected, but strong glare was also found — '
+                    f'Possible {readable_condition} detected, but some glare was also found — '
                     'this can sometimes resemble cataract in photos. Consider retaking in softer lighting, '
                     'and please consult an eye care professional either way.'
                 )
